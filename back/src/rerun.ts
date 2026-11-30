@@ -8,7 +8,9 @@ import type { RetriggerBody, RetriggerResponse, RetriggerRun, RuntimeEventPayloa
 
 const OWNER = 'Artanty';
 const REPO = 'serf';
-const WORKFLOW_ID = 'deploy.yml';
+// v1 and v2 workflows share the run-name format; scan both so retrigger
+// finds runs no matter which deploy workflow produced them
+const WORKFLOW_IDS = ['deploy_v2.yml', 'deploy.yml'];
 const RUN_NAME_PREFIX = 'Deploy';
 const RUNS_PER_PAGE = 100;
 const MAX_PAGES = 20;
@@ -41,28 +43,32 @@ async function findLatestRun(project: string): Promise<LatestRunResult> {
   const octokit = await getOctokit();
   const prefix = buildRunNamePrefix(project);
   let scanned = 0;
+  let best: { run: any; created_at: string } | null = null;
 
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const { data } = await octokit.actions.listWorkflowRuns({
-      owner: OWNER,
-      repo: REPO,
-      workflow_id: WORKFLOW_ID,
-      per_page: RUNS_PER_PAGE,
-      page,
-    });
+  for (const workflowId of WORKFLOW_IDS) {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const { data } = await octokit.actions.listWorkflowRuns({
+        owner: OWNER,
+        repo: REPO,
+        workflow_id: workflowId,
+        per_page: RUNS_PER_PAGE,
+        page,
+      });
 
-    const runs: any[] = data.workflow_runs ?? [];
-    scanned += runs.length;
+      const runs: any[] = data.workflow_runs ?? [];
+      scanned += runs.length;
 
-    const match = runs.find((run) => typeof run.name === 'string' && run.name.startsWith(prefix));
-    if (match) {
-      return { run: match, scanned };
+      const match = runs.find((run) => typeof run.name === 'string' && run.name.startsWith(prefix));
+      if (match && (!best || match.created_at > best.created_at)) {
+        best = { run: match, created_at: match.created_at };
+      }
+      if (best) break; // runs are newest-first per workflow; first match is that workflow's latest
+
+      if (runs.length < RUNS_PER_PAGE) break;
     }
-
-    if (runs.length < RUNS_PER_PAGE) break;
   }
 
-  return { run: null, scanned };
+  return { run: best?.run ?? null, scanned };
 }
 
 

@@ -69,3 +69,28 @@ and `harness/core/` when this grows.
 - safe api-version gate before dispatch; fail-open rejected → fail-CLOSED;
   render-wake retry params duplicated from serf; dual-send sourcedName/
   projectId during the wire rename. See `features/version-check.md`.
+
+## 2026-11-28 — noy wake fallback: warm-then-send (plan)
+
+- Root cause (owner-observed + know timeweb-vh-request-timeouts): noy.twc1.net is
+  Passenger-served VH — idle-killed process, cold requests FAIL FAST (~50ms, status 0).
+  flow's single-shot fetch to noy (1.5s abort) dies on attempt 1 → wake-and-callback and
+  stat-send replay never register. "Wakes only after a browser hits root" = the browser's
+  request burst/retries hit the warming window; root path is not special (noy .htaccess
+  rewrites every path into index.wsgi).
+- Plan: fireNoyWakeAndCall → poll GET {noyOrigin}/healthz every ~250ms until warm (the
+  probes trigger the Passenger spawn), then fire the wake-and-call once; Chrome UA headers
+  on all noy calls; window 1.5s → ~8s (fast-fail probes are ~free). NOT committed.
+- Optional layer 2: external keepalive ping to noy /healthz every ~5 min (UptimeRobot or
+  serf cron) so noy never goes cold.
+
+## 2026-11-28 (2) — noy warm-then-send implemented
+
+- `src/defer.ts` fireNoyWakeAndCall rewritten: waitUntil (@vercel/functions, keeps the
+  function alive past the response — without it the dispatch path freezes the loop right
+  after deferDispatchToNoy) → poll GET {noy}/healthz every 250ms (browser UA headers,
+  wake.py lesson) until warm → single wake-and-call send. Window 1.5s → 8s (cold probes
+  fast-fail ~50ms so polling is nearly free). `npx tsc --noEmit` clean.
+- Deploy prerequisites unchanged: NOY_URL + FLOW_URL must be set in Vercel, then flow -d.
+  Optional keepalive ping to noy /healthz every ~5 min (UptimeRobot / serf cron) — owner's
+  call. NOT committed.
