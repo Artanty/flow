@@ -23,6 +23,7 @@ const NOY_BROWSER_HEADERS = {
   Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
 };
 
+
 // shared fire-and-forget wake-and-call: wake `target`, then have noy POST `body`
 // (JSON string) to `callback`. NOT awaited, response never read — noy holds the
 // connection for the whole wake, flow only needs the request SENT. The window/AbortSignal
