@@ -232,23 +232,23 @@ export async function triggerWorkflow(data: TriggerWorkflowProps): Promise<void>
   }
 }
 
-async function handleTag(req: Request, res: Response, repo_name: string): Promise<void> {
-  console.log('func handleTag');
-  const body = req.body as WebhookBody;
-  const headCommitMessage = req.body.head_commit.message;
-  console.log(req.body)
-  const newTag = body.ref.replace('refs/tags/', '');
+// Core tag-deploy logic shared by the webhook path and POST /trigger-latest:
+// validates the tag, resolves prevTag, derives namespaces and dispatches serf.
+// Returns the triggered namespaces. Throws WebhookError on validation failures.
+export async function processTagDeploy(owner: string, repo_name: string, newTag: string, commitMessage: string): Promise<string[]> {
+  console.log('func processTagDeploy');
 
   // Set when the per-namespace telemetry run is created; the catch below uses it
   // to flush FLOW_ERROR for failures that triggerWorkflow rethrows (version-check
   // throw). The dispatch catch inside triggerWorkflow sends its own error.
   let activeRun: FlowRun | null = null;
+  let triggeredNamespaces: string[] = [];
 
   try {
     validateTagFormat(newTag);
 
     const { data: tags } = await (await getOctokit()).repos.listTags({
-      owner: body.repository.owner.login,
+      owner: owner,
       repo: repo_name,
       per_page: 10
     });
@@ -267,15 +267,12 @@ async function handleTag(req: Request, res: Response, repo_name: string): Promis
     // the 2025-03 e0f9c31 rename (it moved to the master-push branch only) and
     // resurfaced 2026-11-27 when a serf tag push dispatched serf's own deploy.
     if (pushMasterIgnoredRepos.includes(repo_name)) {
-      res.status(200).send(`Repo ${repo_name} is blacklisted from tag deploys`);
-      return;
+      throw new WebhookError(`Repo ${repo_name} is blacklisted from tag deploys`, 200);
     }
 
-    for (const namespace of namespaces) {
-      if (ignoredNamespaces[repo_name]?.includes(namespace)) {
-        continue;
-      }
+    triggeredNamespaces = namespaces.filter((namespace: string) => !(ignoredNamespaces[repo_name]?.includes(namespace)));
 
+    for (const namespace of triggeredNamespaces) {
       // One telemetry run per namespace (stat runs are keyed by project+namespace).
       // Prelude tags cover milestones already passed before the namespace was known;
       // FLOW_START goes out here — the run is visible in stat BEFORE the GitHub
@@ -284,7 +281,7 @@ async function handleTag(req: Request, res: Response, repo_name: string): Promis
         repo_name,
         namespace,
         tag: newTag.replace('v', ''),
-        commit: headCommitMessage,
+        commit: commitMessage,
       });
       for (const preludeStep of [
         'webhook-received',
@@ -301,7 +298,7 @@ async function handleTag(req: Request, res: Response, repo_name: string): Promis
       await triggerWorkflow({
         namespace,
         repo_name,
-        commit_message: headCommitMessage,
+        commit_message: commitMessage,
         pat: APP_GIT_PAT,
         safe_url: SAFE_URL,
         git_tag: newTag.replace('v', ''),
@@ -309,7 +306,7 @@ async function handleTag(req: Request, res: Response, repo_name: string): Promis
         run
       });
     }
-    res.status(200).send(`Workflows triggered for: ${namespaces.join(', ')}`);
+    return triggeredNamespaces;
   } catch (error) {
     activeRun?.sendError(error);
     const webhookError = error instanceof WebhookError
@@ -320,12 +317,30 @@ async function handleTag(req: Request, res: Response, repo_name: string): Promis
       repo_name,
       namespace: 'tag',
       stage: 'TAG_VALIDATION',
-      commit: '',
+      commit: commitMessage,
       tag: newTag,
       data: webhookError.details,
       error: webhookError.message,
     };
     sendRuntimeErrorToStat(runtimeErrorPayload);
+    throw webhookError;
+  }
+}
+
+async function handleTag(req: Request, res: Response, repo_name: string): Promise<void> {
+  console.log('func handleTag');
+  const body = req.body as WebhookBody;
+  const headCommitMessage = req.body.head_commit.message;
+  console.log(req.body)
+  const newTag = body.ref.replace('refs/tags/', '');
+
+  try {
+    const namespaces = await processTagDeploy(body.repository.owner.login, repo_name, newTag, headCommitMessage);
+    res.status(200).send(`Workflows triggered for: ${namespaces.join(', ')}`);
+  } catch (error) {
+    const webhookError = error instanceof WebhookError
+      ? error
+      : new WebhookError('Tag processing error', 500, { tag: newTag });
     res.status(webhookError.statusCode).json({ error: webhookError.message, ...webhookError.details });
   }
 }

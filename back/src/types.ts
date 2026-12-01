@@ -129,6 +129,12 @@ export interface RetriggerBody {
   project: string;
 }
 
+// POST /trigger-latest body; tag optional — latest valid v* tag is used when omitted
+export interface TriggerTagBody {
+  repo: string;
+  tag?: string;
+}
+
 export interface RetriggerRun {
   id: number;
   name: string;

@@ -7,6 +7,7 @@ const cors = require('cors');
 const bodyParser = require('body-parser');
 const { handleWebhook } = require('./src/webhook');
 const { handleRetrigger } = require('./src/rerun');
+const { handleTriggerTag } = require('./src/triggerTag');
 const { handleDispatchCallback } = require('./src/callback');
 const {
   sendRuntimeEventToStat,
@@ -30,6 +31,11 @@ app.post('/webhook', handleWebhook);
 // Re-runs the latest `Deploy <project> | v...` run of Artanty/serf/deploy.yml.
 // Requires `Authorization: Bearer <APP_TRIGGER_RUN_TOKEN>`.
 app.post('/retrigger', handleRetrigger);
+
+// Re-runs the FLOW stage (tag processing + serf dispatch) for a repo's latest
+// version tag — the part before the GitHub Action. Body: {"repo":"chat"}.
+// Requires `Authorization: Bearer <APP_TRIGGER_RUN_TOKEN>`.
+app.post('/trigger-latest', handleTriggerTag);
 
 // noy wake-and-callback landing: replays a dispatch deferred because safe@render
 // was cold (token travels in the body, set by src/defer.ts).
