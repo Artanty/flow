@@ -2,8 +2,9 @@ const { sendRuntimeErrorToStat } = require('./stat');
 const { getOctokit } = require('./github');
 const { WebhookError, assertTriggerToken, validateTagFormat } = require('./validation');
 const { processTagDeploy } = require('./webhook');
+import axios from 'axios';
 import type { Request, Response } from 'express';
-import type { RuntimeEventPayload, TriggerTagBody } from './types';
+import type { RuntimeEventPayload, StatPayload, TriggerTagBody } from './types';
 
 const OWNER = 'Artanty';
 
@@ -47,6 +48,19 @@ export async function handleTriggerTag(req: Request, res: Response): Promise<voi
     const commitMessage = (commit.commit.message ?? '').trim();
 
     const namespaces = await processTagDeploy(OWNER, repo_name, tagEntry.name, commitMessage);
+
+    // stat run-level marker (not a workflow stage): badges the tag's card
+    // "flow retriggered". No workflowRunId — the fresh serf run id doesn't
+    // exist yet; stat attaches the marker by its tag
+    for (const namespace of namespaces) {
+      axios.post(`${process.env.STAT_URL}/add-event`, {
+        projectId: `${repo_name}@github`,
+        namespace,
+        stage: 'FLOW_RETRIGGER',
+        eventData: JSON.stringify({ repo: repo_name, tag: tagEntry.name.replace(/^v/, '') }),
+        commitMessage,
+      } as StatPayload).catch((e) => console.error('FLOW_RETRIGGER stat event failed:', e.message));
+    }
 
     console.log(`TRIGGER-LATEST ok: ${repo_name} @ ${tagEntry.name} -> [${namespaces.join(', ')}]`);
     res.status(200).json({ repo: repo_name, tag: tagEntry.name, namespaces });
