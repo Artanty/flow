@@ -13,6 +13,11 @@ export async function handleDispatchCallback(req: Request, res: Response): Promi
   const body = (req.body ?? {}) as DispatchCallbackBody;
   const repo_name = body?.repo_name ?? 'unknown';
   const namespace = body?.namespace ?? 'unknown';
+  // Hoisted so the catch can flush the deferred-resume run's FLOW_ERROR — a
+  // fail-closed throw inside triggerWorkflow used to leave a stranded bare
+  // FLOW_START [deferred-resume] with no terminal event in stat (found while
+  // auditing the deferred path, 2026-12-04).
+  let run: ReturnType<typeof createFlowRun> | null = null;
 
   try {
     if (!process.env.APP_TRIGGER_RUN_TOKEN || body?.token !== process.env.APP_TRIGGER_RUN_TOKEN) {
@@ -24,7 +29,7 @@ export async function handleDispatchCallback(req: Request, res: Response): Promi
       }
     }
 
-    const run = createFlowRun({
+    run = createFlowRun({
       repo_name: body.repo_name,
       namespace: body.namespace,
       tag: body.git_tag,
@@ -48,7 +53,10 @@ export async function handleDispatchCallback(req: Request, res: Response): Promi
 
     res.status(200).json({ ok: true, deferred: true });
   } catch (error) {
-    // noy only logs the response status/body — report, don't crash
+    // noy only logs the response status/body — report, don't crash. Flush the
+    // deferred-resume run's FLOW_ERROR first so stat never keeps a stranded
+    // bare FLOW_START (auth/validation failures have no run yet — null-safe).
+    run?.sendError(error);
     const webhookError = error instanceof WebhookError
       ? error
       : new WebhookError('Callback processing error', 500, { originalError: (error as Error).message });

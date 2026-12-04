@@ -4,7 +4,7 @@ const { getOctokit } = require('./github');
 const { createFlowRun } = require('./runContext');
 const { deferDispatchToNoy } = require('./defer');
 import type { Request, Response } from 'express';
-import type { RuntimeEventPayload, TriggerWorkflowProps, WebhookBody, FlowRun } from './types';
+import type { RuntimeEventPayload, TriggerWorkflowProps, WebhookBody } from './types';
 
 // envs should be added via slave pero in code!
 const APP_GIT_PAT = process.env.APP_GIT_PAT;
@@ -241,7 +241,6 @@ export async function processTagDeploy(owner: string, repo_name: string, newTag:
   // Set when the per-namespace telemetry run is created; the catch below uses it
   // to flush FLOW_ERROR for failures that triggerWorkflow rethrows (version-check
   // throw). The dispatch catch inside triggerWorkflow sends its own error.
-  let activeRun: FlowRun | null = null;
   let triggeredNamespaces: string[] = [];
 
   try {
@@ -272,43 +271,71 @@ export async function processTagDeploy(owner: string, repo_name: string, newTag:
 
     triggeredNamespaces = namespaces.filter((namespace: string) => !(ignoredNamespaces[repo_name]?.includes(namespace)));
 
-    for (const namespace of triggeredNamespaces) {
-      // One telemetry run per namespace (stat runs are keyed by project+namespace).
-      // Prelude tags cover milestones already passed before the namespace was known;
-      // FLOW_START goes out here — the run is visible in stat BEFORE the GitHub
-      // Action exists (no workflowRunId yet, stat renders it as a pre-action run).
-      const run = createFlowRun({
-        repo_name,
-        namespace,
-        tag: newTag.replace('v', ''),
-        commit: commitMessage,
-      });
-      for (const preludeStep of [
-        'webhook-received',
-        'signature-verified',
-        'tag-parsed',
-        'prev-tag-resolved',
-        'namespaces-resolved',
-      ]) {
-        run.step(preludeStep);
-      }
-      run.sendStart();
-      activeRun = run;
+    // Namespaces dispatch CONCURRENTLY, each with its own safe-version budget.
+    // Serially, a dual-bump tag on a cold safe spends 6s + 6s and Vercel's 10s
+    // maxDuration kills the SECOND namespace mid-check — before its defer
+    // branch, with its in-flight FLOW_START frozen (zero trace in stat; live
+    // incident v1.0.34.1.0.44, 2026-12-04: web lost, back survived via noy).
+    // Parallel keeps the invocation at ~1.5s prelude + 6s budget + ~1s dispatch
+    // regardless of how many namespaces the tag bumped.
+    const dispatches = await Promise.allSettled(
+      triggeredNamespaces.map(async (namespace: string) => {
+        // One telemetry run per namespace (stat runs are keyed by project+namespace).
+        // Prelude tags cover milestones already passed before the namespace was known;
+        // FLOW_START goes out here — the run is visible in stat BEFORE the GitHub
+        // Action exists (no workflowRunId yet, stat renders it as a pre-action run).
+        const run = createFlowRun({
+          repo_name,
+          namespace,
+          tag: newTag.replace('v', ''),
+          commit: commitMessage,
+        });
+        for (const preludeStep of [
+          'webhook-received',
+          'signature-verified',
+          'tag-parsed',
+          'prev-tag-resolved',
+          'namespaces-resolved',
+        ]) {
+          run.step(preludeStep);
+        }
+        run.sendStart();
 
-      await triggerWorkflow({
-        namespace,
-        repo_name,
-        commit_message: commitMessage,
-        pat: APP_GIT_PAT,
-        safe_url: SAFE_URL,
-        git_tag: newTag.replace('v', ''),
-        key_back_url: KEY_BACK_URL,
-        run
-      });
+        try {
+          await triggerWorkflow({
+            namespace,
+            repo_name,
+            commit_message: commitMessage,
+            pat: APP_GIT_PAT,
+            safe_url: SAFE_URL,
+            git_tag: newTag.replace('v', ''),
+            key_back_url: KEY_BACK_URL,
+            run,
+          });
+        } catch (error) {
+          // fail-closed version-check throw: flush THIS run's FLOW_ERROR. The
+          // sibling namespaces keep going — only an all-fail rethrows below.
+          run.sendError(error);
+          throw error;
+        }
+      }),
+    );
+
+    const failures = dispatches.filter(
+      (d): d is PromiseRejectedResult => d.status === 'rejected',
+    );
+    if (failures.length > 0) {
+      if (failures.length === triggeredNamespaces.length) {
+        // every namespace failed hard — preserve the historical single-error path
+        throw failures[0].reason;
+      }
+      console.error(
+        `partial dispatch failure for ${repo_name}@${newTag}: ${failures.length}/${triggeredNamespaces.length} namespaces failed` +
+        ` (${failures.map((f) => (f.reason as Error).message).join('; ')})`,
+      );
     }
     return triggeredNamespaces;
   } catch (error) {
-    activeRun?.sendError(error);
     const webhookError = error instanceof WebhookError
       ? error
       : new WebhookError('Tag processing error', 500, { tag: newTag });
