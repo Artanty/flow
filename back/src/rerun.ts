@@ -1,7 +1,7 @@
 import { sendRuntimeErrorToStat } from './stat';
+import { sendStatEvent } from './runContext';
 import { getOctokit } from './github';
 import { WebhookError, validateProjectName, assertTriggerToken } from './validation';
-import axios from 'axios';
 import type { Request, Response } from 'express';
 import type { RetriggerBody, RetriggerResponse, RetriggerRun, RuntimeEventPayload, StatPayload } from './types';
 
@@ -125,14 +125,15 @@ export async function handleRetrigger(req: Request, res: Response): Promise<void
     });
 
     // stat run-level marker (not a workflow stage): makes the rerun visible in stat's
-    // run card and moves the run to the top of web/mini lists (last-activity sort)
-    axios.post(`${process.env.STAT_URL}/add-event`, {
+    // run card and moves the run to the top of web/mini lists (last-activity sort).
+    // Uses waitUntil + noy fallback so Vercel doesn't freeze the send on res.json().
+    sendStatEvent('RETRIGGER', {
       projectId: `${repo_name}@github`,
       namespace,
       stage: 'RETRIGGER',
       eventData: JSON.stringify({ project, runId: run.id, runName: run.name }),
       workflowRunId: String(run.id),
-    } as StatPayload).catch((e) => console.error('RETRIGGER stat event failed:', e.message));
+    } as StatPayload);
 
     const response: RetriggerResponse = {
       project,
