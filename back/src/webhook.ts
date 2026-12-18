@@ -175,7 +175,8 @@ export async function triggerWorkflow(data: TriggerWorkflowProps): Promise<void>
     // unconfigured NOY_URL keep the plain fail-closed throw.
     if (!skipDefer && deferDispatchToNoy({ repo_name, namespace, git_tag, commit_message })) {
       run?.note('deferred_to_noy', true);
-      run?.sendError(new Error(`safe cold (${lastVersionError}) — dispatch deferred to noy wake-and-callback`));
+      run?.note('deferred_reason', `safe cold (${lastVersionError})`);
+      run?.sendEnd();
       return;
     }
     throw new Error(
