@@ -9,6 +9,7 @@ const { handleWebhook } = require('./src/webhook');
 const { handleRetrigger } = require('./src/rerun');
 const { handleTriggerTag } = require('./src/triggerTag');
 const { handleDispatchCallback } = require('./src/callback');
+const { handleTouch } = require('./src/touch');
 const {
   sendRuntimeEventToStat,
   startStatInterval,
@@ -41,6 +42,11 @@ app.post('/trigger-latest', handleTriggerTag);
 // noy wake-and-callback landing: replays a dispatch deferred because safe@render
 // was cold (token travels in the body, set by src/defer.ts).
 app.post('/dispatch-callback', handleDispatchCallback);
+
+// Repeat-job repo touch (safe's jobs -> tik -> here): dispatches serf's
+// touch_v1.yml — version.json bump + push; repo-connected hostings redeploy.
+// Requires `Authorization: Bearer <APP_TRIGGER_RUN_TOKEN>`.
+app.post('/touch', handleTouch);
 
 app.get('/get-updates', async (req: Request, res: Response) => {
   const { stat } = req.query;
