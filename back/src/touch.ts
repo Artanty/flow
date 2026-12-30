@@ -1,8 +1,6 @@
 import type { Request, Response } from 'express';
-import { getOctokit } from './github';
+import { getDispatchOctokit, DISPATCH_TARGET } from './dispatch-target';
 import { WebhookError, assertTriggerToken } from './validation';
-
-const OWNER = 'Artanty';
 
 // POST /touch — repeat-job repo touch (safe's jobs -> tik -> here). Dispatches
 // serf's touch_v1.yml against the slave repo: the action bumps public/version.json
@@ -26,10 +24,10 @@ export async function handleTouch(req: Request, res: Response): Promise<void> {
     }
     const namespace = typeof body.namespace === 'string' && body.namespace ? body.namespace : 'web';
 
-    const octokit = await getOctokit();
+    const octokit = await getDispatchOctokit();
     await octokit.actions.createWorkflowDispatch({
-      owner: OWNER,
-      repo: 'serf',
+      owner: DISPATCH_TARGET.owner,
+      repo: DISPATCH_TARGET.repo,
       workflow_id: 'touch_v1.yml',
       ref: 'master',
       inputs: {

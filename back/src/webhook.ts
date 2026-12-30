@@ -1,6 +1,7 @@
 const { sendRuntimeErrorToStat } = require('./stat');
 const { WebhookError, validateWebhookConfig, validateSignature, validateTagFormat, validateAndGetNamespaces } = require('./validation');
 const { getOctokit } = require('./github');
+const { getDispatchOctokit, DISPATCH_TARGET } = require('./dispatch-target');
 const { createFlowRun } = require('./runContext');
 const { deferDispatchToNoy } = require('./defer');
 import type { Request, Response } from 'express';
@@ -192,9 +193,11 @@ export async function triggerWorkflow(data: TriggerWorkflowProps): Promise<void>
   run?.note('safe_ms', Date.now() - safeVersionStartedAt);
 
   try {
-    await (await getOctokit()).actions.createWorkflowDispatch({
-      owner: 'Artanty',
-      repo: 'serf',
+    // TEMP (2026-12-31, see dispatch-target.ts): dispatch to the serf2 mirror —
+    // the main account's Actions minutes are exhausted until the cycle resets.
+    await (await getDispatchOctokit()).actions.createWorkflowDispatch({
+      owner: DISPATCH_TARGET.owner,
+      repo: DISPATCH_TARGET.repo,
       workflow_id: workflowId,
       ref: 'master',
       inputs: {
